@@ -164,11 +164,18 @@ export async function POST(
     );
   }
 
-  if (!body.context) {
+  if (!body.context || typeof body.context !== 'object') {
     return NextResponse.json(
       { error: 'Intelligence context is required.', code: 'MISSING_CONTEXT' },
       { status: 400 }
     );
+  }
+
+  // Normalize expected array fields so serializeContext can't 500 on a
+  // malformed context (e.g. {} or partial payloads).
+  const ctx = body.context as unknown as Record<string, unknown>;
+  for (const k of ['earthquakes', 'news', 'threats', 'cyberAlerts']) {
+    if (!Array.isArray(ctx[k])) ctx[k] = [];
   }
 
   // Call Gemini

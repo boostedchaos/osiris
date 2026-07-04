@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import dynamic from 'next/dynamic';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Layers, BarChart3, Newspaper, Search, X, Globe, MapPinned, Radar, Satellite, Moon, ExternalLink, AlertTriangle, Activity, Database, Wifi, Play, Network, Crosshair } from 'lucide-react';
+import { Eye, MessageSquare, Info, Sun, Layers, BarChart3, Newspaper, Search, X, Globe, MapPinned, Radar, Satellite, Moon, ExternalLink, AlertTriangle, Activity, Database, Wifi, Play, Network, Crosshair } from 'lucide-react';
 import IntelFeed from '@/components/IntelFeed';
 import MarketsPanel from '@/components/MarketsPanel';
 import ScmPanel from '@/components/ScmPanel';
@@ -15,6 +15,14 @@ import ViewPresets from '@/components/ViewPresets';
 import KeyboardShortcuts from '@/components/KeyboardShortcuts';
 import GlobalStatusBar from '@/components/GlobalStatusBar';
 import LiveAlerts from '@/components/LiveAlerts';
+import PythiaStatus from '@/components/PythiaStatus';
+import PythiaPanel from '@/components/PythiaPanel';
+import DeliberationModal from '@/components/DeliberationModal';
+import HeadlineTicker from '@/components/HeadlineTicker';
+import ChatBox from '@/components/ChatBox';
+import FloatingWindow from '@/components/FloatingWindow';
+import CreditsModal from '@/components/CreditsModal';
+import { useEngineState, type Prediction as PythiaPrediction } from '@/lib/useEngineState';
 
 const OsirisMap = dynamic(() => import('@/components/OsirisMap'), { ssr: false });
 const LayerPanel = dynamic(() => import('@/components/LayerPanel'));
@@ -22,6 +30,19 @@ const CameraViewer = dynamic(() => import('@/components/CameraViewer'));
 const OsintPanel = dynamic(() => import('@/components/OsintPanel'));
 const EntityGraphPanel = dynamic(() => import('@/components/EntityGraphPanel'));
 const TokenPanel = dynamic(() => import('@/components/TokenPanel'));
+// PYTHIA social & humanitarian feeds → data key : engine/overlay endpoint
+const SOCIAL_FEEDS: [string, string][] = [
+  ['displacement', '/api/displacement'],
+  ['disease', '/api/health-outbreaks'],
+  ['unrest', '/api/unrest'],
+  ['food', '/api/food-security'],
+  ['inflation', '/api/economy'],
+  ['censorship', '/api/censorship'],
+  ['unemployment', '/api/unemployment'],
+  ['gdp', '/api/gdp-growth'],
+  ['poverty', '/api/poverty'],
+];
+
 function useIsMobile() {
   const [isMobile, setIsMobile] = useState(false);
   useEffect(() => {
@@ -115,11 +136,31 @@ export default function Dashboard() {
   const [scanTargets, setScanTargets] = useState<any[]>([]);
   const [entityGraphTarget, setEntityGraphTarget] = useState<{ type: string; id: string; label?: string; properties?: Record<string, any> } | null>(null);
   const [demoMode, setDemoMode] = useState(false);
-  const [osirisTheme, setOsirisTheme] = useState<'core'|'ghost'>('ghost');
+  const [osirisTheme, setOsirisTheme] = useState<'core'|'ghost'|'light'>('ghost');
+
+  // Restore persisted theme after mount (hydration-safe: server always renders 'ghost')
+  useEffect(() => {
+    const t = localStorage.getItem('pythia-theme');
+    if (t === 'light' || t === 'ghost' || t === 'core') setOsirisTheme(t);
+  }, []);
 
   useEffect(() => {
-    document.body.className = osirisTheme === 'core' ? '' : `theme-${osirisTheme}`;
+    document.body.classList.remove('theme-ghost', 'theme-light');
+    if (osirisTheme !== 'core') document.body.classList.add(`theme-${osirisTheme}`);
+    try { localStorage.setItem('pythia-theme', osirisTheme); } catch { /* private mode */ }
   }, [osirisTheme]);
+
+  // ── PYTHIA engine state (SSE + poll fallback), shared by deck AND map ──
+  const { snap: engineSnap, connected: engineConnected } = useEngineState();
+  const [focusPredId, setFocusPredId] = useState<string | null>(null);
+  const [deliberation, setDeliberation] = useState<PythiaPrediction | null>(null);
+  const predictionsRef = useRef<PythiaPrediction[]>([]);
+  predictionsRef.current = engineSnap.predictions || [];
+  useEffect(() => {
+    (window as any).openPythiaDeliberation = (id: string) =>
+      setDeliberation(predictionsRef.current.find((p) => p.id === id) ?? null);
+    return () => { delete (window as any).openPythiaDeliberation; };
+  }, []);
 
   const isMobile = useIsMobile();
   const startTime = useRef(Date.now());
@@ -159,6 +200,18 @@ export default function Dashboard() {
     sdk_naval: true,
     terrain_3d: false,
     malware: false,
+    // PYTHIA prediction markers (the whole point — default ON)
+    predictions: true,
+    // PYTHIA social & humanitarian layers (default off)
+    displacement: false,
+    disease: false,
+    unrest: false,
+    food: false,
+    inflation: false,
+    censorship: false,
+    unemployment: false,
+    gdp: false,
+    poverty: false,
   });
   const [liveFeedUrl, setLiveFeedUrl] = useState<string | null>(null);
   const [liveFeedName, setLiveFeedName] = useState('');
@@ -398,16 +451,6 @@ export default function Dashboard() {
       fetchEndpoint('/api/maritime', d => ({ maritime_ports: d.ports, maritime_chokepoints: d.chokepoints, maritime_ships: d.ships }));
       layerFetchedRef.current.add('maritime');
     }
-    // Balloons
-    if (activeLayers.balloons && !layerFetchedRef.current.has('balloons')) {
-      fetchEndpoint('/api/balloons', d => ({ balloons: d.balloons }));
-      layerFetchedRef.current.add('balloons');
-    }
-    // Radiation
-    if (activeLayers.radiation && !layerFetchedRef.current.has('radiation')) {
-      fetchEndpoint('/api/radiation', d => ({ radiation: d.stations }));
-      layerFetchedRef.current.add('radiation');
-    }
     // Live News
     if (activeLayers.live_news && !layerFetchedRef.current.has('live_news')) {
       fetchEndpoint('/api/live-news', d => ({ live_feeds: d.feeds }));
@@ -427,6 +470,14 @@ export default function Dashboard() {
     if (activeLayers.global_incidents && !layerFetchedRef.current.has('gdelt')) {
       fetchEndpoint('/api/gdelt', d => ({ gdelt: d.events }));
       layerFetchedRef.current.add('gdelt');
+    }
+
+    // PYTHIA social & humanitarian feeds (GeoJSON — store the features array under the layer key)
+    for (const [key, url] of SOCIAL_FEEDS) {
+      if ((activeLayers as any)[key] && !layerFetchedRef.current.has(key)) {
+        fetchEndpoint(url, (d: any) => ({ [key]: d.features || [] }));
+        layerFetchedRef.current.add(key);
+      }
     }
 
     // Submarine Cables
@@ -462,12 +513,6 @@ export default function Dashboard() {
       intervals.push(setInterval(() => fetchEndpoint('/api/flights'), 300000)); // 5 min (was 2 min)
     }
 
-    if (activeLayers.balloons) {
-      intervals.push(setInterval(() => fetchEndpoint('/api/balloons', d => ({ balloons: d.balloons })), 300000)); // 5m
-    }
-    if (activeLayers.radiation) {
-      intervals.push(setInterval(() => fetchEndpoint('/api/radiation', d => ({ radiation: d.stations })), 300000)); // 5m
-    }
     if (activeLayers.maritime) {
       intervals.push(setInterval(() => fetchEndpoint('/api/maritime', d => ({ maritime_ports: d.ports, maritime_chokepoints: d.chokepoints, maritime_ships: d.ships })), 10000)); // 10s
     }
@@ -561,6 +606,10 @@ export default function Dashboard() {
     (data.commercial_flights?.length||0)+(data.private_flights?.length||0)+(data.private_jets?.length||0)+(data.military_flights?.length||0)
   ), [data.commercial_flights, data.private_flights, data.private_jets, data.military_flights]);
 
+
+  const [showOracle, setShowOracle] = useState(true);
+  const [showChat, setShowChat] = useState(false);
+  const [showCredits, setShowCredits] = useState(false);
 
   return (
     <main className="fixed inset-0 w-full h-full bg-[var(--bg-void)] overflow-hidden">
@@ -761,23 +810,95 @@ export default function Dashboard() {
 
       {/* ── MAP ── */}
       <ErrorBoundary name="Map">
-        <OsirisMap 
-          key={osirisTheme}
-          data={data} 
-          activeLayers={activeLayers} 
-          projection={mapProjection} 
-          mapStyle={mapStyle === 'satellite' ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}' : 'dark'} 
-          onEntityClick={handleEntityClick} 
-          onMouseCoords={handleMouseCoords} 
-          onRightClick={handleRightClick} 
-          onViewStateChange={setMapView} 
+        <OsirisMap
+          key={osirisTheme === 'light' ? 'light' : 'dark'}
+          data={data}
+          activeLayers={activeLayers}
+          projection={mapProjection}
+          mapStyle={mapStyle === 'satellite' ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}' : 'dark'}
+          onEntityClick={handleEntityClick}
+          onMouseCoords={handleMouseCoords}
+          onRightClick={handleRightClick}
+          onViewStateChange={setMapView}
           flyToLocation={flyToLocation}
           sweepData={sweepData}
           scanTargets={scanTargets}
           demoMode={demoMode}
           theme={osirisTheme}
+          predictions={engineSnap.predictions || []}
+          focusPredictionId={focusPredId}
         />
       </ErrorBoundary>
+
+
+      {/* ── PYTHIA ORACLE OVERLAY (fork) — scoped for readable colors ── */}
+      <div className="pythia-scope">
+        <div className="fixed top-3 right-3 z-[320] pointer-events-none flex flex-col items-end gap-2 max-w-[92vw]">
+          <div className="pointer-events-auto"><PythiaStatus /></div>
+          <AnimatePresence>
+            {showOracle && (
+              <motion.div
+                key="oracle-deck"
+                initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 20 }}
+                className="pointer-events-auto w-[340px] max-w-[92vw] hidden md:block"
+              >
+                <PythiaPanel
+                  snap={engineSnap}
+                  connected={engineConnected}
+                  onLocate={(lat, lng) => setFlyToLocation({ lat, lng, ts: Date.now() })}
+                  onSelect={setDeliberation}
+                  onHover={setFocusPredId}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        {/* swarm deliberation (lifted here so map popups can open it too) */}
+        <DeliberationModal prediction={deliberation} onClose={() => setDeliberation(null)}
+          onLocate={(lat, lng) => setFlyToLocation({ lat, lng, ts: Date.now() })} />
+
+        {/* control cluster — deck / chat / credits */}
+        <div className="fixed bottom-[150px] right-3 z-[320] hidden md:flex flex-col gap-2">
+          <button onClick={() => setShowOracle((o) => !o)} title="Oracle deck" aria-label="Toggle oracle deck"
+            className="glass-panel p-3 pointer-events-auto hover:border-[var(--gold-primary)]/40 transition-colors">
+            <Eye className="w-5 h-5 text-[var(--gold-primary)]" />
+          </button>
+          <button onClick={() => setShowChat((c) => !c)} title="Ask PYTHIA" aria-label="Ask PYTHIA chat"
+            className="glass-panel p-3 pointer-events-auto hover:border-[var(--gold-primary)]/40 transition-colors">
+            <MessageSquare className="w-5 h-5 text-[var(--cyan-primary)]" />
+          </button>
+          <button onClick={() => setShowCredits(true)} title="Credits" aria-label="Show credits"
+            className="glass-panel p-3 pointer-events-auto hover:border-[var(--gold-primary)]/40 transition-colors">
+            <Info className="w-5 h-5 text-[var(--text-secondary)]" />
+          </button>
+          <button onClick={() => {
+              document.body.classList.add('theme-switching');
+              setTimeout(() => document.body.classList.remove('theme-switching'), 700);
+              setOsirisTheme((t) => (t === 'light' ? 'ghost' : 'light'));
+            }} title="Light / dark theme" aria-label="Toggle light or dark theme"
+            className="glass-panel p-3 pointer-events-auto hover:border-[var(--gold-primary)]/40 transition-colors">
+            {osirisTheme === 'light' ? <Moon className="w-5 h-5 text-[var(--gold-primary)]" /> : <Sun className="w-5 h-5 text-[var(--gold-primary)]" />}
+          </button>
+        </div>
+
+        {/* Ask-the-oracle chat (grounded in every live feed + forecasts) */}
+        {showChat && (
+          <FloatingWindow
+            title="ASK PYTHIA" icon={<MessageSquare className="w-3 h-3 text-[var(--cyan-primary)]" />}
+            initial={{ x: 32, y: 90, w: 380, h: 460 }} z={340}
+            onClose={() => setShowChat(false)} onFocus={() => {}}
+          >
+            <ChatBox />
+          </FloatingWindow>
+        )}
+
+        {/* world headline ticker */}
+        <HeadlineTicker />
+
+        {/* credits (portals itself; scoped via its own root class) */}
+        <CreditsModal open={showCredits} onClose={() => setShowCredits(false)} />
+      </div>
 
 
       {/* ── MAP VIEW CONTROLS (3D/2D + SATELLITE TOGGLE) ── */}
@@ -834,7 +955,7 @@ export default function Dashboard() {
           </div>
         </div>
         <div className="flex items-center gap-3 mt-1.5 pl-[44px] min-w-0 pr-4">
-          <span className="text-[5px] md:text-[6px] text-[var(--text-muted)] font-mono tracking-[0.2em] md:tracking-[0.3em] uppercase opacity-40 truncate">
+          <span className="text-[5px] md:text-[6px] text-[var(--text-muted)] font-mono tracking-[0.2em] md:tracking-[0.3em] uppercase opacity-70 truncate">
             POWERED BY OSIRIS OPEN SOURCE INTELLIGENCE <span className="hidden md:inline">· C2 ENGINE: PHYSICAL COMMAND CORE · SENSORS: ORBITAL LATTICE · NET: LYCAN NETWORK</span>
           </span>
         </div>
@@ -854,11 +975,11 @@ export default function Dashboard() {
 
         <span className="hidden lg:inline-flex items-center gap-1">
           <span className="text-[var(--cyan-primary)] font-bold">{Object.values(activeLayers).filter(Boolean).length}</span>
-          <span className="text-[var(--text-muted)]/60">FEEDS</span>
+          <span className="text-[var(--text-muted)]">FEEDS</span>
         </span>
 
         <UptimeClock />
-        <span className="text-[10px] font-bold tracking-[0.2em] text-[var(--text-muted)] opacity-50 ml-2">V.4.1</span>
+        <span className="text-[10px] font-bold tracking-[0.2em] text-[var(--text-muted)] opacity-75 ml-2">V.4.1</span>
         
         <TokenPanel />
 
@@ -878,14 +999,6 @@ export default function Dashboard() {
           </a>
         </motion.div>
       )}
-      {isMobile && (
-        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 2.5 }} className="absolute top-3 right-3 z-[200] pointer-events-auto flex items-center gap-2">
-          <a href='https://ko-fi.com/M8D41ZYW4Z' target='_blank' className="glass-panel px-2 py-1 flex items-center gap-1.5 text-[7px] font-mono tracking-widest hover:opacity-80 transition-opacity border-[var(--gold-primary)]/40 bg-[var(--gold-primary)]/10">
-            <div className="w-1 h-1 rounded-full bg-[var(--gold-primary)] animate-osiris-pulse" />
-            <span className="text-[var(--gold-primary)] font-bold">SUPPORT PROJECT</span>
-          </a>
-        </motion.div>
-      )}
 
 
 
@@ -895,7 +1008,7 @@ export default function Dashboard() {
 
 
       {/* ── RIGHT TOOL STRIP (desktop only — mobile uses bottom nav) ── */}
-      {!isMobile && <div className="absolute right-2 top-1/2 -translate-y-1/2 flex flex-col gap-2 z-[250] pointer-events-auto bg-black/40 backdrop-blur-sm p-1 rounded-full border border-white/5">
+      {!isMobile && <div className={`absolute ${showOracle ? 'right-[356px]' : 'right-2'} top-1/2 -translate-y-1/2 flex flex-col gap-2 z-[250] pointer-events-auto bg-black/40 backdrop-blur-sm p-1 rounded-full border border-white/5 transition-[right] duration-300`}>
         <div className="relative group">
           <button onClick={() => { setShowIntel(!showIntel); setShowMarkets(false); setShowAlerts(false); }} className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${showIntel ? 'bg-[var(--cyan-primary)]/20' : 'hover:bg-white/10'}`}>
             <Radar className={`w-4 h-4 ${showIntel ? 'text-[var(--cyan-primary)]' : 'text-white/60'}`} />
@@ -1057,14 +1170,6 @@ export default function Dashboard() {
 
       {/* ═══ MOBILE UI ═══ */}
       {isMobile && (
-        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 2.5 }} className="absolute top-3 right-3 z-[200] pointer-events-auto flex items-center gap-2">
-          <a href='https://ko-fi.com/M8D41ZYW4Z' target='_blank' rel='noopener noreferrer' className="glass-panel px-2 py-1 flex items-center gap-1.5 text-[7px] font-mono tracking-widest hover:opacity-80 transition-opacity border-[var(--gold-primary)]/40 bg-[var(--gold-primary)]/10">
-            <div className="w-1 h-1 rounded-full bg-[var(--gold-primary)] animate-osiris-pulse" />
-            <span className="text-[var(--gold-primary)] font-bold">SUPPORT PROJECT</span>
-          </a>
-        </motion.div>
-      )}
-      {isMobile && (
         <>
           {/* Mobile Bottom Navigation */}
           <div className="mobile-nav">
@@ -1142,7 +1247,7 @@ export default function Dashboard() {
       {/* ── BOTTOM RAW METRICS (desktop) ── */}
       {!isMobile && (
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 3, duration: 0.8 }} className="desktop-only absolute bottom-8 z-[200] pointer-events-auto" style={{ left: '72px' }}>
-          <div className="flex items-center gap-6 text-[8px] font-mono tracking-widest text-[var(--text-muted)] opacity-60">
+          <div className="flex items-center gap-6 text-[8px] font-mono tracking-widest text-[var(--text-muted)] opacity-80">
             <div className="flex gap-2 items-center">
               <span>COORD</span>
               <span ref={coordsDisplayRef} className="text-[var(--gold-primary)] font-bold tabular-nums">—</span>

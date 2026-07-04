@@ -17,8 +17,29 @@ interface OsirisMapProps {
   sweepData?: any;
   scanTargets?: any[];
   demoMode?: boolean;
-  theme?: 'core' | 'ghost';
+  theme?: 'core' | 'ghost' | 'light';
+  predictions?: any[];
+  focusPredictionId?: string | null;
 }
+
+// ── PYTHIA social & humanitarian circle layers (added by the overlay) ──
+// `metric` names the numeric severity property each route emits (null = no magnitude data);
+// circles are sized by its per-layer log-normalized value (_norm, computed client-side).
+const SOCIAL_LAYERS = [
+  { key: 'displacement', source: 'soc-displacement', layer: 'soc-displacement-c', color: '#FF8A5B', metric: 'total' },
+  { key: 'disease',      source: 'soc-disease',      layer: 'soc-disease-c',      color: '#FF5D5D', metric: null },
+  { key: 'unrest',       source: 'soc-unrest',       layer: 'soc-unrest-c',       color: '#FFB454', metric: 'events' },
+  { key: 'food',         source: 'soc-food',         layer: 'soc-food-c',         color: '#E8C34A', metric: 'people' },
+  { key: 'inflation',    source: 'soc-inflation',    layer: 'soc-inflation-c',    color: '#54D18C', metric: 'inflation' },
+  { key: 'censorship',   source: 'soc-censorship',   layer: 'soc-censorship-c',   color: '#9A7BFF', metric: 'anomalies' },
+  { key: 'unemployment', source: 'soc-unemployment', layer: 'soc-unemployment-c', color: '#5DB0FF', metric: 'unemployment' },
+  { key: 'gdp',          source: 'soc-gdp',          layer: 'soc-gdp-c',          color: '#4ECDC4', metric: 'mag' },
+  { key: 'poverty',      source: 'soc-poverty',      layer: 'soc-poverty-c',      color: '#C678DD', metric: 'poverty' },
+];
+
+// PYTHIA prediction markers — one color per forecast horizon (matches the deck)
+const PYTHIA_HORIZON_COLOR: any = ['match', ['get', 'horizon'],
+  '24h', '#FF5252', 'week', '#FFD54F', 'month', '#4DD0E1', 'year', '#B388FF', '#B388FF'];
 
 function computeSolarTerminator(): [number, number][] {
   const now = new Date();
@@ -42,7 +63,7 @@ function computeSolarTerminator(): [number, number][] {
 
 const EMPTY_FC = { type: 'FeatureCollection' as const, features: [] };
 
-function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, projection = 'globe', mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core' }: OsirisMapProps) {
+function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightClick, onViewStateChange, flyToLocation, projection = 'globe', mapStyle = 'dark', sweepData, scanTargets = [], demoMode = false, theme = 'core', predictions = [], focusPredictionId = null }: OsirisMapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
@@ -136,8 +157,10 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     
-    // Select basemap style
-    const styleUrl = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
+    // Select basemap style (light theme -> CARTO Positron; else dark-matter)
+    const styleUrl = theme === 'light'
+      ? 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json'
+      : 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
 
     const map = new maplibregl.Map({
       container: containerRef.current,
@@ -231,6 +254,25 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         'circle-color': ['interpolate',['linear'],['get','magnitude'], 2.5,'#F9A825', 4,'#E65100', 6,'#D32F2F'],
         'circle-opacity': 0.55, 'circle-blur': 0.3, 'circle-stroke-width': 1, 'circle-stroke-color': '#F9A825', 'circle-stroke-opacity': 0.25,
       }});
+      // ── PYTHIA social & humanitarian circle layers ──
+      // Sized by zoom AND the layer's normalized severity (_norm 0..1, 0.5 when absent),
+      // mirroring how earthquake circles scale with magnitude.
+      SOCIAL_LAYERS.forEach((s) => {
+        if (!map.getSource(s.source)) map.addSource(s.source, { type: 'geojson', data: EMPTY_FC });
+        map.addLayer({ id: s.layer, type: 'circle', source: s.source, paint: {
+          'circle-radius': ['interpolate',['linear'],['zoom'],
+            1.5, ['+', 2.5, ['*', 5,  ['coalesce',['get','_norm'], 0.5]]],
+            8,   ['+', 5,   ['*', 12, ['coalesce',['get','_norm'], 0.5]]]],
+          'circle-color': s.color, 'circle-opacity': 0.42, 'circle-blur': 0.35,
+          'circle-stroke-width': 1, 'circle-stroke-color': s.color, 'circle-stroke-opacity': 0.5,
+        }});
+        // labels for the worst-hit places only (like eq-label's magnitude≥4.5 filter)
+        map.addLayer({ id: s.layer + '-label', type: 'symbol', source: s.source, minzoom: 3,
+          filter: ['>=', ['coalesce',['get','_norm'], 0], 0.7],
+          layout: { 'text-field': ['get','label'], 'text-size': 9, 'text-font': ['Open Sans Regular'],
+                    'text-offset': [0, 1.4], 'text-max-width': 14, 'text-allow-overlap': false },
+          paint: { 'text-color': s.color, 'text-halo-color': '#000', 'text-halo-width': 1.2, 'text-opacity': 0.85 }});
+      });
       map.addLayer({ id: 'eq-label', type: 'symbol', source: 'earthquakes', filter: ['>=',['get','magnitude'],4.5], layout: {
         'text-field': ['concat','M',['to-string',['get','magnitude']]], 'text-size': 9, 'text-font': ['Open Sans Regular'], 'text-offset': [0,1.5],
       }, paint: { 'text-color': '#F9A825', 'text-halo-color': '#000', 'text-halo-width': 1 }});
@@ -561,6 +603,28 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         'text-offset': [0, 1.2], 'text-allow-overlap': false,
       }, paint: { 'text-color': ['match', ['get','type'], 'military','#D32F2F', 'tanker','#E65100', 'cargo','#26C6DA', '#B0BEC5'], 'text-halo-color': '#000', 'text-halo-width': 1 }});
 
+      // ── PYTHIA prediction markers (added last = drawn on top of every feed layer) ──
+      // Color = forecast horizon, size = consensus probability, white ring = swarm split.
+      map.addSource('pythia-predictions', { type: 'geojson', data: EMPTY_FC });
+      map.addLayer({ id: 'pythia-pred-glow', type: 'circle', source: 'pythia-predictions', paint: {
+        'circle-radius': ['interpolate',['linear'],['get','probability'], 0.1,10, 0.9,26],
+        'circle-color': PYTHIA_HORIZON_COLOR, 'circle-blur': 1, 'circle-opacity': 0.3,
+      }});
+      map.addLayer({ id: 'pythia-pred-core', type: 'circle', source: 'pythia-predictions', paint: {
+        'circle-radius': ['interpolate',['linear'],['get','probability'], 0.1,4, 0.9,11],
+        'circle-color': PYTHIA_HORIZON_COLOR, 'circle-opacity': 0.9,
+        'circle-stroke-width': ['case',['get','split'], 2, 1],
+        'circle-stroke-color': ['case',['get','split'], '#FFFFFF', PYTHIA_HORIZON_COLOR],
+        'circle-stroke-opacity': 0.85,
+      }});
+      // hover/focus ring driven by a filter on the prediction id (deck card hover)
+      map.addLayer({ id: 'pythia-pred-focus', type: 'circle', source: 'pythia-predictions',
+        filter: ['==',['get','id'],'__none__'], paint: {
+        'circle-radius': ['+', ['interpolate',['linear'],['get','probability'], 0.1,4, 0.9,11], 5],
+        'circle-opacity': 0, 'circle-stroke-width': 2,
+        'circle-stroke-color': '#FFFFFF', 'circle-stroke-opacity': 0.95,
+      }});
+
       setMapReady(true);
     });
 
@@ -660,6 +724,36 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
         </div>
         <a href="${p.source === 'NIGGG-BAS' ? 'https://ndc.niggg.bas.bg/' : `https://earthquake.usgs.gov/earthquakes/eventpage/${encodeURIComponent(p.id||'')}`}" target="_blank" style="${linkStyle}color:#FF9500;border:1px solid rgba(255,149,0,0.4);background:rgba(255,149,0,0.1);">📊 ${p.source === 'NIGGG-BAS' ? 'NIGGG-BAS' : 'USGS DETAILS'}</a>
       </div>`);
+    });
+
+    // ── PYTHIA prediction markers → popup + deliberation modal ──
+    map.on('click', 'pythia-pred-core', e => {
+      if (!e.features?.length) return;
+      const p = e.features[0].properties as any;
+      const coords = (e.features[0].geometry as any).coordinates;
+      const pct = Math.round(Number(p.probability) * 100);
+      const split = p.split === true || p.split === 'true';   // MapLibre stringifies bools in events
+      popup(coords, `<div style="${pStyle}border:1px solid rgba(179,136,255,0.35);">
+        <div style="color:#B388FF;font-size:11px;font-weight:700;letter-spacing:0.12em;margin-bottom:6px;">🔮 PYTHIA — ${htmlEsc(String(p.horizon).toUpperCase())}</div>
+        <div style="color:#EDE7F6;font-size:12px;line-height:1.5;margin-bottom:8px;">${htmlEsc(p.statement)}</div>
+        <div style="font-size:10px;color:#B39DDB;">CONSENSUS ${pct}%${split ? ' · ⚡ SWARM SPLIT' : ''}${p.location ? ' · ' + htmlEsc(p.location) : ''}</div>
+        <button onclick="window.openPythiaDeliberation && window.openPythiaDeliberation('${idSafe(p.id)}')" style="${linkStyle}color:#B388FF;border:1px solid rgba(179,136,255,0.4);background:rgba(179,136,255,0.12);cursor:pointer;">[ VIEW DELIBERATION ]</button>
+      </div>`);
+    });
+    map.on('mouseenter', 'pythia-pred-core', () => { map.getCanvas().style.cursor = 'pointer'; });
+    map.on('mouseleave', 'pythia-pred-core', () => { map.getCanvas().style.cursor = ''; });
+
+    // ── PYTHIA social circles → label popup (routes emit a human-ready `label`) ──
+    SOCIAL_LAYERS.forEach(s => {
+      map.on('click', s.layer, e => {
+        if (!e.features?.length) return;
+        const p = e.features[0].properties as any;
+        popup((e.features[0].geometry as any).coordinates, `<div style="${pStyle}border:1px solid ${s.color}40;">
+          <div style="color:${s.color};font-size:12px;font-weight:700;">${htmlEsc(p.label || s.key.toUpperCase())}</div>
+        </div>`);
+      });
+      map.on('mouseenter', s.layer, () => { map.getCanvas().style.cursor = 'pointer'; });
+      map.on('mouseleave', s.layer, () => { map.getCanvas().style.cursor = ''; });
     });
 
     // ── Satellites (SatNOGS powered) ──
@@ -912,17 +1006,17 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
       popup(coords, `<div style="${pStyle}border:1px solid ${color}60;box-shadow:inset 0 0 12px ${color}15;">
         <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid ${color}40;padding-bottom:6px;margin-bottom:8px;">
           <div style="color:${color};font-size:12px;font-weight:700;letter-spacing:0.1em;">${icon} [ ${(p.type||'VESSEL').toUpperCase()} ]</div>
-          <div style="color:#5C5A54;font-size:9px;">FLAG: ${p.flag||'UNK'}</div>
+          <div style="color:#5C5A54;font-size:9px;">FLAG: ${htmlEsc(p.flag||'UNK')}</div>
         </div>
-        <div style="color:#E8E6E0;font-size:11px;font-weight:bold;margin-bottom:10px;">${p.name || 'UNIDENTIFIED VESSEL'}</div>
+        <div style="color:#E8E6E0;font-size:11px;font-weight:bold;margin-bottom:10px;">${htmlEsc(p.name || 'UNIDENTIFIED VESSEL')}</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:9px;margin-bottom:8px;background:rgba(0,0,0,0.3);padding:6px;border-radius:4px;">
           <div><span style="color:#5C5A54;">SPEED</span><br/><span style="color:${color};font-family:monospace;">${Number(p.speed).toFixed(1)} kn</span></div>
           <div><span style="color:#5C5A54;">HEADING</span><br/><span style="color:${color};font-family:monospace;">${Number(p.heading).toFixed(0)}°</span></div>
           <div><span style="color:#5C5A54;">LATITUDE</span><br/><span style="color:#E8E6E0;font-family:monospace;">${coords[1].toFixed(4)}°</span></div>
           <div><span style="color:#5C5A54;">LONGITUDE</span><br/><span style="color:#E8E6E0;font-family:monospace;">${coords[0].toFixed(4)}°</span></div>
         </div>
-        <div><span style="color:#5C5A54;font-size:9px;">DESTINATION: </span><span style="color:#E8E6E0;font-size:9px;">${p.destination || 'UNKNOWN'}</span></div>
-        <a href="https://www.marinetraffic.com/en/ais/details/ships/mmsi:${p.mmsi}" target="_blank" style="${linkStyle}flex:1;text-align:center;color:${color};border:1px solid ${color}40;background:${color}15;display:inline-block;width:100%;box-sizing:border-box;margin-top:4px;">[ OPEN SOURCE ↗ ]</a>
+        <div><span style="color:#5C5A54;font-size:9px;">DESTINATION: </span><span style="color:#E8E6E0;font-size:9px;">${htmlEsc(p.destination || 'UNKNOWN')}</span></div>
+        <a href="https://www.marinetraffic.com/en/ais/details/ships/mmsi:${idSafe(p.mmsi)}" target="_blank" style="${linkStyle}flex:1;text-align:center;color:${color};border:1px solid ${color}40;background:${color}15;display:inline-block;width:100%;box-sizing:border-box;margin-top:4px;">[ OPEN SOURCE ↗ ]</a>
       </div>`);
     });
 
@@ -1120,6 +1214,41 @@ function OsirisMap({ data, activeLayers, onEntityClick, onMouseCoords, onRightCl
     if (!mapReady) return;
     setGeo('earthquakes', activeLayers.earthquakes && data.earthquakes ? data.earthquakes.map((eq: any) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [eq.lng, eq.lat] }, properties: { magnitude: eq.magnitude, place: eq.place } })) : []);
   }, [mapReady, data.earthquakes, activeLayers.earthquakes, setGeo]);
+
+  // ── PYTHIA social & humanitarian layers (features already GeoJSON from the routes) ──
+  // Per-layer log-normalized severity (_norm 0..1) so millions-of-people and %-scale
+  // metrics both size sensibly within their own layer.
+  useEffect(() => {
+    if (!mapReady) return;
+    for (const s of SOCIAL_LAYERS) {
+      let feats = ((activeLayers as any)[s.key] && Array.isArray((data as any)[s.key])) ? (data as any)[s.key] : [];
+      if (feats.length && s.metric) {
+        const max = Math.max(...feats.map((f: any) => Number(f.properties?.[s.metric!]) || 0), 1);
+        feats = feats.map((f: any) => ({ ...f, properties: { ...f.properties,
+          _norm: Math.log1p(Number(f.properties?.[s.metric!]) || 0) / Math.log1p(max) } }));
+      }
+      setGeo(s.source, feats);
+    }
+  }, [mapReady, data, activeLayers, setGeo]);
+
+  // ── PYTHIA prediction markers ──
+  useEffect(() => {
+    if (!mapReady) return;
+    const feats = (activeLayers as any).predictions && Array.isArray(predictions)
+      ? predictions.filter((p: any) => p.lat != null && p.lng != null)
+          .map((p: any) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [p.lng, p.lat] },
+            properties: { id: p.id, statement: p.statement, horizon: p.horizon,
+                          probability: p.probability, split: !!p.split, location: p.location || '' } }))
+      : [];
+    setGeo('pythia-predictions', feats);
+  }, [mapReady, predictions, (activeLayers as any).predictions, setGeo]);
+
+  // deck card hover → white focus ring on that prediction's marker
+  useEffect(() => {
+    if (!mapReady || !mapRef.current) return;
+    try { mapRef.current.setFilter('pythia-pred-focus', ['==',['get','id'], focusPredictionId ?? '__none__']); }
+    catch { /* layer not ready yet */ }
+  }, [mapReady, focusPredictionId]);
 
   useEffect(() => {
     if (!mapReady) return;

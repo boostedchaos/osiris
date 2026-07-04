@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Plane, Satellite, Sun, AlertTriangle, Camera,
   CloudLightning, Ship, Network, Database, Ghost,
-  Flame, Tv, Radio, Mountain, Anchor, Radar
+  Flame, Tv, Radio, Mountain, Anchor, Radar, Eye
 } from 'lucide-react';
 
 interface LayerPanelProps {
@@ -13,17 +13,41 @@ interface LayerPanelProps {
   activeLayers: any;
   setActiveLayers: React.Dispatch<React.SetStateAction<any>>;
   isMobile?: boolean;
-  theme?: 'core' | 'ghost';
-  setTheme?: (theme: 'core' | 'ghost') => void;
+  theme?: 'core' | 'ghost' | 'light';
+  setTheme?: (theme: 'core' | 'ghost' | 'light') => void;
 }
 
 const LAYER_GROUPS = [
+  {
+    label: 'ORACLE',
+    fullLabel: 'PYTHIA ORACLE',
+    icon: Eye,
+    layers: [
+      { key: 'predictions', label: 'Predictions', dataKey: '' },
+    ],
+  },
   {
     label: 'SDK',
     fullLabel: 'OSIRIS SDK',
     icon: Database,
     layers: [
       { key: 'sdk_sea', label: 'Maritime Lines', dataKey: 'sdk_entities' },
+    ],
+  },
+  {
+    label: 'SOCIAL',
+    fullLabel: 'SOCIAL & HUMANITARIAN',
+    icon: AlertTriangle,
+    layers: [
+      { key: 'displacement', label: 'Displacement', dataKey: 'displacement' },
+      { key: 'disease', label: 'Disease Outbreaks', dataKey: 'disease' },
+      { key: 'unrest', label: 'Civil Unrest', dataKey: 'unrest' },
+      { key: 'food', label: 'Food Insecurity', dataKey: 'food' },
+      { key: 'inflation', label: 'Inflation', dataKey: 'inflation' },
+      { key: 'censorship', label: 'Internet Censorship', dataKey: 'censorship' },
+      { key: 'unemployment', label: 'Unemployment', dataKey: 'unemployment' },
+      { key: 'gdp', label: 'GDP Growth', dataKey: 'gdp' },
+      { key: 'poverty', label: 'Extreme Poverty', dataKey: 'poverty' },
     ],
   },
   {
@@ -165,7 +189,7 @@ function LayerPanel({ data, activeLayers, setActiveLayers, isMobile, theme = 'co
       <div className="flex flex-col gap-5 py-2">
         {LAYER_GROUPS.map((group) => (
           <div key={group.label} className="flex flex-col gap-2">
-            <div className="text-[9px] font-mono tracking-[0.2em] uppercase text-white/30 border-b border-white/[0.06] pb-1.5">
+            <div className="text-[9px] font-mono tracking-[0.2em] uppercase text-[var(--text-muted)] border-b border-[var(--border-secondary)] pb-1.5">
               {group.fullLabel}
             </div>
             <div className="flex flex-col gap-1">
@@ -178,11 +202,11 @@ function LayerPanel({ data, activeLayers, setActiveLayers, isMobile, theme = 'co
                       active={!!isLayerActive}
                       onClick={() => toggle(layer.key)}
                     />
-                    <span className={`text-[10px] font-mono uppercase tracking-wider flex-1 transition-colors ${isLayerActive ? 'text-white/80' : 'text-white/40'}`}>
+                    <span className={`text-[10px] font-mono uppercase tracking-wider flex-1 transition-colors ${isLayerActive ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'}`}>
                       {layer.label}
                     </span>
                     {count !== null && (
-                      <span className="text-[8px] font-mono tabular-nums text-white/20">
+                      <span className="text-[8px] font-mono tabular-nums text-[var(--text-muted)]">
                         {count.toLocaleString()}
                       </span>
                     )}
